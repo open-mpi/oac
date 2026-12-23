@@ -41,6 +41,8 @@ dnl      filesystem is examined to look for the specified header and library
 dnl      in the specified path.
 dnl   4. We try to find the specified header and function with no change
 dnl      in CPPFLAGS or LDFLAGS and adding the specified libraries to LIBS.
+dnl      If that does not link, but the function is in libc, the libraries
+dnl      are not added.
 dnl
 dnl It is the responsibility of the caller to register arguments of the form
 dnl with-<package name>, with-<package name>-libdir, and with-package name>-incdir.
@@ -146,7 +148,7 @@ AC_DEFUN([OAC_CHECK_PACKAGE],[
                  check_package_have_flags=1])])
 
     AS_IF([test ${check_package_happy} -eq 1 -a ${check_package_have_flags} -eq 0],
-          [_OAC_CHECK_PACKAGE_GENERIC([$1], [$2], [$3], [$4],
+          [_OAC_CHECK_PACKAGE_GENERIC([$1], [$2], [$3], [$4], [$5],
                 [check_package_type=""
                  check_package_have_flags=1])])
 
@@ -301,10 +303,12 @@ dnl to invalidate the caching for the generic (no pkg-config or
 dnl wrapper config found) case.
 AC_DEFUN([OAC_CHECK_PACKAGE_INVALIDATE_GENERIC_CACHE], [
     OAC_VAR_SCOPE_PUSH([check_package_verify_search_header])
-    dnl today, all we cache in the generic case is the header and func libs
+    dnl today, all we cache in the generic case is the header, the func libs,
+    dnl and if any libs are needed
     check_package_verify_search_header=`echo "$3" | cut -f1 -d' '`
     AS_UNSET([ac_cv_header_]AS_TR_SH([${check_package_verify_search_header}]))
     AS_UNSET([ac_cv_func_$4])
+    AS_UNSET([oac_cv_check_package_$1_$4_needs_libs])
     OAC_VAR_SCOPE_POP
 ])
 
@@ -536,24 +540,42 @@ dnl 1 -> package name
 dnl 2 -> prefix
 dnl 3 -> headers (space separated list)
 dnl 4 -> libraries (space separated list)
-dnl 5 -> action if found flags
+dnl 5 -> function name
+dnl 6 -> action if found flags
 AC_DEFUN([_OAC_CHECK_PACKAGE_GENERIC], [
-    OAC_VAR_SCOPE_PUSH([check_package_generic_happy check_package_generic_lib])
+    OAC_VAR_SCOPE_PUSH([check_package_generic_happy check_package_generic_lib check_package_generic_libs check_package_generic_needs_libs check_package_generic_save_LIBS])
     check_package_generic_happy=0
+    check_package_generic_needs_libs=yes
+    check_package_generic_libs=
+    for check_package_generic_lib in $4 ; do
+        check_package_generic_lib=`echo ${check_package_generic_lib} | sed -e 's/^-l//'`
+        OAC_APPEND([check_package_generic_libs], ["-l${check_package_generic_lib}"])
+    done
 
     AS_IF([test -n "${check_package_prefix}" || test -n "${check_package_incdir}" || test -n "${check_package_libdir}"],
           [_OAC_CHECK_PACKAGE_GENERIC_PREFIX([$1], [$2], [$3], [$4], [check_package_generic_happy=1])],
           [AC_MSG_NOTICE([Searching for $1 in default search paths])
            $1_CPPFLAGS=
            $1_LDFLAGS=
-           check_package_generic_happy=1])
+           check_package_generic_happy=1
+
+           dnl If it does not link with the libraries, try without them.
+           AC_CACHE_CHECK([if $1 needs any libraries],
+                [oac_cv_check_package_$1_$5_needs_libs],
+                [oac_cv_check_package_$1_$5_needs_libs=yes
+                 check_package_generic_save_LIBS="${LIBS}"
+                 OAC_APPEND([LIBS], [${check_package_generic_libs}])
+                 AC_LINK_IFELSE([AC_LANG_CALL([], [$5])], [],
+                       [LIBS=
+                        AC_LINK_IFELSE([AC_LANG_CALL([], [$5])],
+                              [oac_cv_check_package_$1_$5_needs_libs=no])])
+                 LIBS="${check_package_generic_save_LIBS}"])
+           check_package_generic_needs_libs="${oac_cv_check_package_$1_$5_needs_libs}"])
 
     AS_IF([test ${check_package_generic_happy} -eq 1],
-          [for check_package_generic_lib in $4 ; do
-               check_package_generic_lib=`echo ${check_package_generic_lib} | sed -e 's/^-l//'`
-               OAC_APPEND([$2_LIBS], ["-l${check_package_generic_lib}"])
-               OAC_APPEND([$2_STATIC_LIBS], ["-l${check_package_generic_lib}"])
-           done
+          [AS_IF([test "${check_package_generic_needs_libs}" = "yes"],
+                 [OAC_APPEND([$2_LIBS], [${check_package_generic_libs}])
+                  OAC_APPEND([$2_STATIC_LIBS], [${check_package_generic_libs}])])
 
            AC_MSG_CHECKING([for $1 cppflags])
            AC_MSG_RESULT([$$2_CPPFLAGS])
@@ -564,7 +586,7 @@ AC_DEFUN([_OAC_CHECK_PACKAGE_GENERIC], [
            AC_MSG_CHECKING([for $1 static libs])
            AC_MSG_RESULT([$$2_STATIC_LIBS])
 
-           $5])
+           $6])
     OAC_VAR_SCOPE_POP
 ])
 
